@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Happy Birthday</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background: radial-gradient(circle at center, #18082b 0%, #090312 45%, #000000 100%);
+      font-family: Georgia, "Times New Roman", serif;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      will-change: transform;
+    }
+
+    .tap-hint {
+      position: fixed;
+      bottom: max(18px, env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%);
+      font-family: system-ui, sans-serif;
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      color: rgba(216, 180, 254, 0.55);
+      pointer-events: none;
+      z-index: 4;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="space"></canvas>
+  <div class="tap-hint">Tap anywhere for hearts ✨</div>
+
+  <script>
+    const NAME = "Happy Feet";
+
+    const MESSAGES = [
+      `Happy birthday ${NAME}`,
+      "I love you so much my big baby",
+      "You mean the world to me",
+      "Forever Yours BAAAABE",
+      "Happy Birthday My favorite person",
+      "Ngiyaziqenya ngawe welove",
+      "Always here for you WIFEYYY",
+      "Best gift in my life",
+      "Here's to us and many more love",
+      "Ngiyakuthanda kakhulu kaMakhedama",
+      "I LOVE YOUUUU SO MUCH BAAAAABE",
+      "You are my everything",
+      "You are my sunshine",
+      "Happy Birthday my love from Excalibur",
+      "You are my soul",
+      "You are my world",
+      "Happy Birthday and many more to come",
+      "Happy Birthday my cucaracha"
+    ];
+
+    const canvas = document.getElementById("space");
+    const ctx = canvas.getContext("2d", { alpha: true, desynchronized: true });
+
+    let W = 0, H = 0, cx = 0, cy = 0, dpr = 1, isMobile = false;
+
+    const FOV = 520;
+    const Z_MAX = 1600;
+    const Z_MIN = 120;
+
+    const HEART_SYMBOLS = ["♥", "♡", "❤", "💜", "🤍"];
+    const PURPLE_PALETTE = ["#ffffff", "#f3e8ff", "#d8b4fe", "#c084fc", "#a855f7"];
+    const HEART_COLORS = ["#c084fc", "#a855f7", "#e9d5ff", "#ffffff", "#9333ea"];
+
+    let stars = [];
+    let items = [];
+    let bgHearts = [];
+    let bursts = [];
+    let shootingStars = [];
+
+    // Pre-rendered radial glow used once when building sprites
+    const glowSprite = document.createElement("canvas");
+    glowSprite.width = 128;
+    glowSprite.height = 128;
+    const gCtx = glowSprite.getContext("2d");
+    const glowGrad = gCtx.createRadialGradient(64, 64, 4, 64, 64, 62);
+    glowGrad.addColorStop(0, "rgba(255, 255, 255, 0.85)");
+    glowGrad.addColorStop(0.3, "rgba(192, 132, 252, 0.45)");
+    glowGrad.addColorStop(0.65, "rgba(147, 51, 234, 0.16)");
+    glowGrad.addColorStop(1, "rgba(147, 51, 234, 0)");
+    gCtx.fillStyle = glowGrad;
+    gCtx.fillRect(0, 0, 128, 128);
+
+    const heartSprites = new Map();
+    function getHeartSprite(symbol, color) {
+      const key = `${symbol}|${color}`;
+      const cached = heartSprites.get(key);
+      if (cached) return cached;
+
+      const c = document.createElement("canvas");
+      c.width = 96;
+      c.height = 96;
+      const g = c.getContext("2d");
+      g.drawImage(glowSprite, 0, 0, 96, 96);
+      g.font = "54px Georgia, serif";
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.fillStyle = color;
+      g.fillText(symbol, 48, 50);
+
+      heartSprites.set(key, c);
+      return c;
+    }
+
+    function wrapTextLines(text, maxChars) {
+      if (text.length <= maxChars) return [text];
+      const words = text.split(" ");
+      const lines = [];
+      let current = "";
+      for (const word of words) {
+        if ((current + " " + word).trim().length <= maxChars) {
+          current = (current + " " + word).trim();
+        } else {
+          if (current) lines.push(current);
+          current = word;
+        }
+      }
+      if (current) lines.push(current);
+      return lines;
+    }
+
+    // Pre-render each message once with real purple glow -> pure drawImage at runtime!
+    const textSprites = new Map();
+    function getTextSprite(text, color, isGiant) {
+      const maxChars = isMobile ? 22 : 34;
+      const key = `${isMobile ? "m" : "d"}|${isGiant ? 1 : 0}|${color}|${text}`;
+      const cached = textSprites.get(key);
+      if (cached) return cached;
+
+      const lines = wrapTextLines(text, maxChars);
+      const fontSize = isMobile ? (isGiant ? 32 : 24) : (isGiant ? 50 : 32);
+      const lineHeight = fontSize * 1.24;
+      const pad = isGiant ? 28 : 20;
+
+      const measure = document.createElement("canvas").getContext("2d");
+      measure.font = `bold ${fontSize}px Georgia, "Times New Roman", serif`;
+      let maxW = 0;
+      for (const line of lines) {
+        maxW = Math.max(maxW, measure.measureText(line).width);
+      }
+
+      const c = document.createElement("canvas");
+      c.width = Math.ceil(maxW + pad * 2);
+      c.height = Math.ceil(lines.length * lineHeight + pad * 2);
+      const g = c.getContext("2d");
+      g.font = `bold ${fontSize}px Georgia, "Times New Roman", serif`;
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.shadowColor = isGiant ? "#a855f7" : "#9333ea";
+      g.shadowBlur = isGiant ? 22 : 14;
+      g.fillStyle = color;
+
+      const startY = pad + lineHeight / 2;
+      for (let i = 0; i < lines.length; i++) {
+        g.fillText(lines[i], c.width / 2, startY + i * lineHeight);
+      }
+
+      const sprite = { canvas: c, w: c.width, h: c.height, baseH: fontSize };
+      textSprites.set(key, sprite);
+      return sprite;
+    }
+
+    function randomRange(min, max) {
+      return min + Math.random() * (max - min);
+    }
+
+    function pick(arr) {
+      return arr[(Math.random() * arr.length) | 0];
+    }
+
+    function getSpawnBounds(isGiant) {
+      const spreadX = isMobile
+        ? (isGiant ? W * 0.25 : W * 0.55)
+        : (isGiant ? W * 0.42 : W * 0.85);
+      const spreadY = isMobile
+        ? (isGiant ? H * 0.35 : H * 0.65)
+        : (isGiant ? H * 0.35 : H * 0.72);
+      return { spreadX, spreadY };
+    }
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      W = window.innerWidth;
+      H = window.innerHeight;
+      isMobile = W < 640;
+
+      canvas.width = Math.floor(W * dpr);
+      canvas.height = Math.floor(H * dpr);
+      canvas.style.width = W + "px";
+      canvas.style.height = H + "px";
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      cx = W / 2;
+      cy = H / 2;
+    }
+
+    function createStar() {
+      return {
+        x: randomRange(-W, W),
+        y: randomRange(-H, H),
+        z: randomRange(Z_MIN, Z_MAX),
+        size: randomRange(0.9, 2.4),
+        twinkleOffset: Math.random() * Math.PI * 2,
+        color: Math.random() > 0.35 ? "#ffffff" : "#c084fc"
+      };
+    }
+
+    function createBgHeart() {
+      const symbol = Math.random() > 0.4 ? "♥" : "♡";
+      const color = Math.random() > 0.35 ? "#a855f7" : "#ffffff";
+      return {
+        x: Math.random() * W,
+        y: Math.random() * H,
+        size: isMobile ? randomRange(18, 34) : randomRange(22, 52),
+        speedY: randomRange(22, 55), // px per second
+        swayAmp: isMobile ? randomRange(8, 20) : randomRange(12, 35),
+        swaySpeed: randomRange(0.4, 1.1),
+        phase: Math.random() * Math.PI * 2,
+        alpha: randomRange(0.08, 0.18),
+        sprite: getHeartSprite(symbol, color)
+      };
+    }
+
+    function createItem(type, isGiant = false) {
+      const { spreadX, spreadY } = getSpawnBounds(isGiant);
+      const isHeart = type === "heart";
+      const symbol = pick(HEART_SYMBOLS);
+      const color = isHeart ? pick(HEART_COLORS) : (isGiant ? "#ffffff" : pick(PURPLE_PALETTE));
+      const text = isHeart ? symbol : pick(MESSAGES);
+
+      return {
+        type,
+        sprite: isHeart ? getHeartSprite(symbol, color) : getTextSprite(text, color, isGiant),
+        x: randomRange(-spreadX, spreadX),
+        y: randomRange(-spreadY, spreadY),
+        z: randomRange(Z_MIN, Z_MAX),
+        speed: isGiant
+          ? randomRange(130, 180) // Z units per second
+          : (isHeart ? randomRange(85, 180) : randomRange(90, 150)),
+        baseScale: isHeart
+          ? randomRange(isMobile ? 28 : 34, isMobile ? 48 : 62)
+          : randomRange(isGiant ? 0.92 : 0.72, isGiant ? 1.12 : 0.98),
+        pulsePhase: Math.random() * Math.PI * 2,
+        isGiant
+      };
+    }
+
+    function spawnShootingStar() {
+      shootingStars.push({
+        x: randomRange(W * 0.15, W * 1.05),
+        y: randomRange(-20, H * 0.45),
+        len: isMobile ? randomRange(60, 110) : randomRange(80, 150),
+        speed: randomRange(480, 820), // px per second
+        life: 1,
+        decay: randomRange(1.1, 1.8)
+      });
+    }
+
+    function spawnHeartBurst(x, y) {
+      const count = isMobile ? 14 : 20;
+      for (let i = 0; i < count; i++) {
+        const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.3;
+        const speed = randomRange(120, 340);
+        const symbol = Math.random() > 0.25 ? pick(["♥", "💜", "🤍"]) : "✦";
+        const color = pick(["#ffffff", "#e9d5ff", "#c084fc", "#a855f7"]);
+        bursts.push({
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 70,
+          size: randomRange(18, 32),
+          life: 1,
+          decay: randomRange(0.95, 1.6),
+          sprite: getHeartSprite(symbol, color)
+        });
+      }
+    }
+
+    function initScene() {
+      textSprites.clear();
+      const nStars = isMobile ? 110 : 180;
+      const nWords = isMobile ? 18 : 34;
+      const nHearts = isMobile ? 35 : 65;
+      const nBgHearts = isMobile ? 12 : 20;
+      const nGiant = isMobile ? 2 : 3;
+
+      stars = Array.from({ length: nStars }, createStar);
+      bgHearts = Array.from({ length: nBgHearts }, createBgHeart);
+      items = [];
+      for (let i = 0; i < nWords; i++) items.push(createItem("word", false));
+      for (let i = 0; i < nHearts; i++) items.push(createItem("heart", false));
+      for (let i = 0; i < nGiant; i++) {
+        const g = createItem("word", true);
+        g.z = Z_MAX * ((i + 1) / nGiant);
+        items.push(g);
+      }
+    }
+
+    function rotatePoint(x, y, z, cosY, sinY, cosP, sinP, cosR, sinR) {
+      const x1 = x * cosY - z * sinY;
+      const z1 = x * sinY + z * cosY;
+      const y2 = y * cosP - z1 * sinP;
+      const z2 = y * sinP + z1 * cosP;
+      return {
+        x: x1 * cosR - y2 * sinR,
+        y: x1 * sinR + y2 * cosR,
+        z: z2
+      };
+    }
+
+    const centerHeartSprite = getHeartSprite("♥", "#9333ea");
+    function drawCenterPulseHeart(t) {
+      const beat = 1 + 0.055 * Math.sin(t * 2.8) + 0.025 * Math.sin(t * 5.6);
+      const size = Math.min(W, H) * 0.34 * beat;
+
+      ctx.globalAlpha = 0.14 + 0.05 * Math.sin(t * 2.2);
+      ctx.drawImage(centerHeartSprite, cx - size / 2, cy - size / 2, size, size);
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, size * 0.36, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(216, 180, 254, 0.22)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
+    let lastTime = performance.now();
+    let elapsed = 0;
+    let shootTimer = 0;
+    let frameCount = 0;
+
+    function render(now) {
+      // Clamp dt to max 0.05s so tab switching never causes a huge jump
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+      elapsed += dt;
+      shootTimer += dt;
+      frameCount++;
+
+      // Clear cleanly (CSS handles the purple/black gradient background!)
+      ctx.clearRect(0, 0, W, H);
+
+      drawCenterPulseHeart(elapsed);
+
+      for (let i = 0; i < bgHearts.length; i++) {
+        const h = bgHearts[i];
+        h.y -= h.speedY * dt;
+        const swayX = Math.sin(elapsed * h.swaySpeed + h.phase) * h.swayAmp;
+        if (h.y < -60) {
+          h.y = H + 60;
+          h.x = Math.random() * W;
+        }
+        ctx.globalAlpha = h.alpha;
+        ctx.drawImage(h.sprite, h.x + swayX - h.size / 2, h.y - h.size / 2, h.size, h.size);
+      }
+
+      if (shootTimer > 2.2) {
+        shootTimer = 0;
+        spawnShootingStar();
+      }
+      ctx.strokeStyle = "#e9d5ff";
+      ctx.lineWidth = 2;
+      for (let i = shootingStars.length - 1; i >= 0; i--) {
+        const st = shootingStars[i];
+        st.x -= st.speed * dt;
+        st.y += st.speed * 0.6 * dt;
+        st.life -= st.decay * dt;
+        if (st.life <= 0) {
+          shootingStars.splice(i, 1);
+          continue;
+        }
+        ctx.globalAlpha = st.life;
+        ctx.beginPath();
+        ctx.moveTo(st.x, st.y);
+        ctx.lineTo(st.x + st.len, st.y - st.len * 0.6);
+        ctx.stroke();
+      }
+
+      const yaw = (isMobile ? 0.032 : 0.055) * Math.sin(0.55 * elapsed);
+      const pitch = (isMobile ? 0.022 : 0.038) * Math.sin(0.45 * elapsed + 1);
+      const roll = (isMobile ? 0.01 : 0.02) * Math.sin(0.35 * elapsed);
+      const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
+      const cosP = Math.cos(pitch), sinP = Math.sin(pitch);
+      const cosR = Math.cos(roll), sinR = Math.sin(roll);
+
+      for (let i = 0; i < stars.length; i++) {
+        const s = stars[i];
+        s.z -= 95 * dt;
+        if (s.z < Z_MIN) {
+          s.x = randomRange(-W, W);
+          s.y = randomRange(-H, H);
+          s.z = Z_MAX;
+        }
+        const p = rotatePoint(s.x, s.y, s.z, cosY, sinY, cosP, sinP, cosR, sinR);
+        if (p.z <= 1) continue;
+        const scale = FOV / p.z;
+        const sx = cx + p.x * scale;
+        const sy = cy + p.y * scale;
+        const twinkle = 0.65 + 0.35 * Math.sin(elapsed * 4 + s.twinkleOffset);
+        ctx.globalAlpha = Math.min(1, 1 - p.z / Z_MAX) * twinkle;
+        ctx.fillStyle = s.color;
+        const sz = Math.max(1.2, s.size * scale * 0.9);
+        ctx.fillRect(sx, sy, sz, sz);
+      }
+
+      if ((frameCount & 3) === 0) {
+        items.sort((a, b) => b.z - a.z);
+      }
+
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        item.z -= item.speed * dt;
+        if (item.z < Z_MIN) {
+          const { spreadX, spreadY } = getSpawnBounds(item.isGiant);
+          item.z = Z_MAX;
+          item.x = randomRange(-spreadX, spreadX);
+          item.y = randomRange(-spreadY, spreadY);
+          if (item.type === "word") {
+            const color = item.isGiant ? "#ffffff" : pick(PURPLE_PALETTE);
+            item.sprite = getTextSprite(pick(MESSAGES), color, item.isGiant);
+          } else {
+            item.sprite = getHeartSprite(pick(HEART_SYMBOLS), pick(HEART_COLORS));
+          }
+        }
+
+        const p = rotatePoint(item.x, item.y, item.z, cosY, sinY, cosP, sinP, cosR, sinR);
+        if (p.z <= 1) continue;
+
+        const scale = FOV / p.z;
+        const sx = cx + p.x * scale;
+        const sy = cy + p.y * scale;
+        if (sx < -W * 0.5 || sx > W * 1.5 || sy < -H * 0.5 || sy > H * 1.5) continue;
+
+        const depthAlpha = Math.min(1, Math.max(0, 1.15 - p.z / Z_MAX));
+        const nearFade = p.z < Z_MIN + 130 ? (p.z - Z_MIN) / 130 : 1;
+        const alpha = depthAlpha * nearFade;
+        if (alpha < 0.03) continue;
+
+        ctx.globalAlpha = alpha;
+
+        if (item.type === "heart") {
+          const heartPulse = 1 + 0.13 * Math.sin(elapsed * 3.8 + item.pulsePhase);
+          const drawSize = Math.max(12, item.baseScale * scale * heartPulse);
+          ctx.drawImage(item.sprite, sx - drawSize / 2, sy - drawSize / 2, drawSize, drawSize);
+        } else {
+          const s = Math.min(isMobile ? 1.05 : 1.35, Math.max(0.22, item.baseScale * scale * 0.85));
+          const dw = item.sprite.w * s;
+          const dh = item.sprite.h * s;
+          const clampedX = Math.min(W - dw * 0.35, Math.max(dw * 0.35, sx));
+          ctx.drawImage(item.sprite.canvas, clampedX - dw / 2, sy - dh / 2, dw, dh);
+        }
+      }
+
+      for (let i = bursts.length - 1; i >= 0; i--) {
+        const b = bursts[i];
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        b.vy += 210 * dt;
+        b.life -= b.decay * dt;
+        if (b.life <= 0) {
+          bursts.splice(i, 1);
+          continue;
+        }
+        ctx.globalAlpha = Math.max(0, b.life);
+        ctx.drawImage(b.sprite, b.x - b.size / 2, b.y - b.size / 2, b.size, b.size);
+      }
+
+      ctx.globalAlpha = 1;
+      requestAnimationFrame(render);
+    }
+
+    window.addEventListener("pointerdown", (e) => {
+      spawnHeartBurst(e.clientX, e.clientY);
+    });
+
+    window.addEventListener("resize", () => {
+      resize();
+      initScene();
+    });
+
+    resize();
+    initScene();
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
